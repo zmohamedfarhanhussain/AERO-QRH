@@ -1,6 +1,6 @@
 # AERO-QRH // AI Emergency Cockpit Co-Pilot
 
-> **Final Year Aerospace & AI Engineering Project**  
+> **Aerospace & AI Engineering Project**  
 > An intelligent Electronic Flight Bag (EFB) diagnostic co-pilot that synthesizes pilot voice inputs, detects critical in-flight emergencies using **Mistral AI**, isolates mandatory **Recall Memory Items**, models **Aerodynamic Pitch & Power targets**, and provides historical flight safety context.
 
 ---

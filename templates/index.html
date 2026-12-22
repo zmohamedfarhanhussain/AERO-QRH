@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AERO-QRH // AI Emergency Cockpit Co-Pilot</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/cockpit.css') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <!-- Leaflet.js Aeronautical Tactical Map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+
+  <!-- Top Glass Cockpit Header & Master Annunciator Bar -->
+  <header class="cockpit-header">
+    <div class="brand">
+      <div class="brand-icon">✈️</div>
+      <div>
+        <div class="brand-title">AERO-QRH // AI EMERGENCY CO-PILOT</div>
+        <div class="brand-subtitle">POWERED BY MISTRAL AI • FLIGHT SAFETY ADVISORY SYSTEM</div>
+      </div>
+    </div>
+
+    <!-- Aviation Annunciator Lights -->
+    <div class="annunciators">
+      <div class="annunciator-box annunciator-warning" id="masterWarning">
+        <span>⚠️</span> MASTER WARNING
+      </div>
+      <div class="annunciator-box annunciator-caution" id="masterCaution">
+        <span>⚡</span> MASTER CAUTION
+      </div>
+      <div class="annunciator-box annunciator-status active" id="masterStatus">
+        <span>●</span> AI CORE ONLINE
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Cockpit Layout -->
+  <div class="cockpit-container">
+
+    <!-- Left Sidebar: Aircraft Selection & Scenario Quick Injector -->
+    <aside class="sidebar">
+      <div class="sidebar-title">
+        <span>AIRCRAFT CONFIG</span>
+        <span style="font-size:0.7rem; color:var(--c-advisory);">ICAO DOC 8168</span>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="aircraftSelect">Active Airframe</label>
+        <select class="form-select" id="aircraftSelect">
+          <option value="Boeing 737 MAX 8/9" selected>Boeing 737 MAX 8/9</option>
+          <option value="Airbus A320neo / A330">Airbus A320neo / A330</option>
+          <option value="Boeing 777-300ER / 787">Boeing 777-300ER / 787</option>
+          <option value="Universal Transport Category Jet">Universal Transport Jet</option>
+        </select>
+      </div>
+
+      <div class="sidebar-title" style="margin-top: 10px;">
+        <span>ACCIDENT SCENARIO INJECTOR</span>
+      </div>
+
+      <!-- Quick Test Scenarios -->
+      <div class="scenario-list">
+        {% for sc in scenarios %}
+        <div class="scenario-card" data-code="{{ sc.code }}">
+          <div class="scenario-header">
+            <span class="scenario-name">{{ sc.title }}</span>
+            <span class="scenario-badge {{ 'red' if sc.severity == 'CRITICAL' else 'amber' }}">
+              {{ sc.severity }}
+            </span>
+          </div>
+          <div style="font-size: 0.72rem; color: var(--c-muted); line-height: 1.3;">
+            {{ sc.condition | truncate(75) }}
+          </div>
+          <div class="scenario-accident">
+            🛡️ Case: {{ sc.accident_link }}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </aside>
+
+    <!-- Center Main Panel: Electronic Flight Bag (EFB) QRH Console -->
+    <main class="efb-main">
+      <!-- Voice & Text Symptom Console -->
+      <div class="input-console">
+        <div class="input-row">
+          <button class="ptt-btn" id="pttBtn" title="Click to speak cockpit emergency">
+            <span>🎙️</span> PTT MIC
+          </button>
+          <input 
+            type="text" 
+            class="symptom-input" 
+            id="symptomInput" 
+            placeholder="Report cockpit symptoms (e.g., 'Uncommanded nose-down trim, control column shaking, pitch trim wheel spinning rapidly')..."
+            autocomplete="off"
+          >
+          <button class="diagnose-btn" id="diagnoseBtn">
+            <span>⚡</span> DIAGNOSE
+          </button>
+        </div>
+      </div>
+
+      <!-- View Mode Switcher Tabs -->
+      <div class="view-tabs">
+        <button class="view-tab-btn active" id="tabQrhBtn">
+          <span>📋</span> QRH EMERGENCY CHECKLIST
+        </button>
+        <button class="view-tab-btn" id="tabMapBtn">
+          <span>🗺️</span> TACTICAL MAP & GLIDE DIVERSION
+        </button>
+      </div>
+
+      <!-- QRH Dynamic Viewport -->
+      <div class="qrh-content" id="qrhContent">
+        <!-- Default Initial Standby State -->
+        <div class="standby-state">
+          <div class="standby-radar">
+            <span style="font-size: 36px;">🛫</span>
+          </div>
+          <h3 style="font-size: 1.1rem; color: var(--c-white); letter-spacing: 1px;">
+            COCKPIT EMERGENCY SYSTEM ON STANDBY
+          </h3>
+          <p style="font-size: 0.85rem; max-width: 480px; line-height: 1.5;">
+            Press the <strong>🎙️ PTT MIC</strong> button to verbally announce in-flight alarms or symptoms, 
+            type symptoms above, or pick a historical emergency scenario from the left panel.
+          </p>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 10px;">
+            <span style="font-size: 0.75rem; background: #162032; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border-color); color: var(--c-advisory);">
+              🎤 Speech-To-Text Co-Pilot
+            </span>
+            <span style="font-size: 0.75rem; background: #162032; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border-color); color: var(--c-warning);">
+              ⚡ Memory Items Isolation
+            </span>
+            <span style="font-size: 0.75rem; background: #162032; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border-color); color: var(--c-caution);">
+              🛡️ Historical Accident Safety Analysis
+            </span>
+            <span style="font-size: 0.75rem; background: #162032; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--border-color); color: #38bdf8;">
+              🗺️ Aeronautical Glide Footprint
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tactical Aeronautical Map & Diversion Viewport -->
+      <div class="map-content" id="mapContent" style="display: none;">
+        <!-- Map Controls Bar -->
+        <div class="map-controls-bar">
+          <div class="map-control-group">
+            <label class="map-control-label" for="sectorSelect">Airspace Sector:</label>
+            <select class="form-select" id="sectorSelect" style="padding:4px 8px; font-size:0.75rem;">
+              <option value="NYC" selected>New York Metro (Hudson River)</option>
+              <option value="MUMBAI">Mumbai Terminal Area (VABB)</option>
+              <option value="SFO">San Francisco Bay (KSFO)</option>
+              <option value="LONDON">London Airspace (EGLL)</option>
+              <option value="DUBAI">Dubai TMA (OMDB)</option>
+            </select>
+          </div>
+
+          <div class="map-control-group">
+            <label class="map-control-label" for="mapAltSlider">Altitude (AGL):</label>
+            <input type="range" id="mapAltSlider" min="1500" max="38000" step="500" value="14000" style="width:120px;">
+            <span id="mapAltDisplay" style="font-family:var(--font-mono); font-size:0.8rem; color:var(--c-advisory); font-weight:bold; min-width:70px;">
+              14,000 FT
+            </span>
+          </div>
+
+          <div class="map-control-group">
+            <span class="map-control-label">Glide Radius:</span>
+            <span id="glideRadiusDisplay" style="font-family:var(--font-mono); font-size:0.8rem; color:var(--c-warning); font-weight:bold;">
+              36.8 NM
+            </span>
+          </div>
+
+          <button class="diagnose-btn" id="recalcDiversionBtn" style="padding:6px 14px; font-size:0.75rem;">
+            <span>🔄</span> RECALCULATE
+          </button>
+        </div>
+
+        <!-- Split View: Interactive Map & Candidate Airports Drawer -->
+        <div class="map-split-view">
+          <!-- Leaflet Map Container -->
+          <div id="aeroMap"></div>
+
+          <!-- Candidates Drawer -->
+          <div class="map-sidebar-drawer">
+            <!-- Mistral AI Tactical Diversion Advisor Briefing -->
+            <div class="tactical-briefing-box">
+              <div class="tactical-briefing-title">
+                <span>🤖</span> MISTRAL TACTICAL DIVERSION BRIEFING
+              </div>
+              <div class="tactical-briefing-content" id="tacticalBriefingText">
+                Analyzing runway lengths, crosswinds, and glide margins for safe emergency touchdown...
+              </div>
+            </div>
+
+            <!-- Ranked Candidates List -->
+            <div style="padding:0 12px 6px 12px; font-size:0.72rem; color:var(--c-muted); font-family:var(--font-mono); display:flex; justify-content:space-between;">
+              <span>RANKED DIVERSION RUNWAYS</span>
+              <span>L/D + METAR GRADED</span>
+            </div>
+            <div class="candidates-container" id="candidatesList">
+              <!-- Dynamically populated candidate cards -->
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Sidebar: Primary Flight Display (PFD) HUD & Instruments -->
+    <aside class="pfd-panel">
+      <div class="sidebar-title">
+        <span>PRIMARY FLIGHT DISPLAY (PFD)</span>
+        <span style="font-size:0.7rem; color:var(--c-advisory);">ATTITUDE / HUD</span>
+      </div>
+
+      <!-- Artificial Horizon HUD -->
+      <div class="pfd-container">
+        <!-- Airspeed Tape -->
+        <div class="tape-speed">
+          <span class="tape-label">IAS</span>
+          <span id="tapeSpeedVal">250</span>
+          <span style="font-size:0.55rem; color:#94a3b8;">KTS</span>
+        </div>
+
+        <!-- Pitch & Roll Horizon Sphere -->
+        <div class="horizon" id="horizon">
+          <div class="horizon-sky"></div>
+          <div class="horizon-ground"></div>
+        </div>
+
+        <!-- Aircraft Reticle Crosshairs -->
+        <div class="pfd-crosshair"></div>
+        <div class="pfd-center-dot"></div>
+
+        <!-- Altitude Tape -->
+        <div class="tape-alt">
+          <span class="tape-label">ALT</span>
+          <span id="tapeAltVal">10000</span>
+          <span style="font-size:0.55rem; color:#94a3b8;">FT</span>
+        </div>
+      </div>
+
+      <!-- Engine Thrust N1 Synoptics -->
+      <div class="engine-synoptic">
+        <div class="sidebar-title" style="border:none; padding:0; margin-bottom:4px;">
+          <span>THRUST N1 GAUGES</span>
+          <span style="font-size:0.7rem; color:var(--c-muted);">CFM LEAP-1B</span>
+        </div>
+        <div class="engine-bars">
+          <div class="engine-col">
+            <div style="display:flex; justify-content:space-between; font-size:0.75rem; font-family:var(--font-mono);">
+              <span>ENG 1</span>
+              <span id="eng1Val" style="color:var(--c-advisory);">75%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill" id="eng1Fill" style="width: 75%;"></div>
+            </div>
+          </div>
+          <div class="engine-col">
+            <div style="display:flex; justify-content:space-between; font-size:0.75rem; font-family:var(--font-mono);">
+              <span>ENG 2</span>
+              <span id="eng2Val" style="color:var(--c-advisory);">75%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill" id="eng2Fill" style="width: 75%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Emergency Transponder & Squawk Status -->
+      <div class="atc-box">
+        <div class="atc-label">COCKPIT TRANSPONDER (SSR)</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem;">
+          <span style="color: var(--c-muted);">MODE S:</span>
+          <span style="color: var(--c-warning); font-weight: 800; font-size: 1.05rem;" id="squawkVal">7700 (EMERGENCY)</span>
+        </div>
+        <div style="font-size: 0.7rem; color: #64748b; margin-top: 6px;">
+          Auto-squawk emergency beacon active. Radar priority assigned.
+        </div>
+      </div>
+
+      <!-- Golden Aviation Rule Note -->
+      <div style="background:#0b121e; border:1px solid #1e293b; border-radius:6px; padding:10px; font-size:0.72rem; color:#94a3b8; line-height:1.4;">
+        <strong style="color:var(--c-white);">Golden Rule of Aviation:</strong><br>
+        1. <strong>AVIATE:</strong> Fly the airplane attitude.<br>
+        2. <strong>NAVIGATE:</strong> Guide to safe terrain.<br>
+        3. <strong>COMMUNICATE:</strong> Advise ATC once under control.
+      </div>
+    </aside>
+
+  </div>
+
+  <!-- Audio & Cockpit Scripts -->
+  <script src="{{ url_for('static', filename='js/audio_alerts.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/cockpit.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/tactical_map.js') }}"></script>
+</body>
+</html>

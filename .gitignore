@@ -1,0 +1,20 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Unrelated scratch script (excluded per user request)
+main.py
+
+# IDE / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

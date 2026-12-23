@@ -3,6 +3,7 @@ import re
 from mistralai.client import Mistral
 from config import Config
 from qrh_database import QRH_PROCEDURES, get_procedure_by_code
+from qrh_retriever import QRHRetriever
 
 class MistralQRHEngine:
     def __init__(self):
@@ -13,6 +14,7 @@ class MistralQRHEngine:
                 self.client = Mistral(api_key=self.api_key)
             except Exception as e:
                 print(f"[Mistral Engine] Client init error: {e}")
+        self.retriever = QRHRetriever()
 
     def _clean_json_response(self, text: str) -> dict:
         """Strip markdown fences and parse JSON safely."""
@@ -29,31 +31,48 @@ class MistralQRHEngine:
                 return json.loads(match.group(1))
             raise
 
-    def diagnose_emergency(self, pilot_input: str, aircraft_model: str = "Commercial Jet") -> dict:
-        """
-        Analyzes pilot voice/text emergency symptoms using Mistral AI.
-        Returns prioritized memory recall items, secondary checklist,
-        flight physics targets, accident cross-reference, and ICAO Mayday radiotelephony.
-        """
-        # First check fast keyword match against verified QRH database
-        direct_match = self._check_local_qrh(pilot_input)
-        
-        # Build prompt incorporating official aviation QRH standards
+    def _classify_emergency(self, pilot_input: str, aircraft_model: str, retrieved: list[dict], model_name: str) -> dict:
+        """Step A: Decide if pilot symptoms match a retrieved QRH code or NONE (no checklist steps shown)."""
+        candidates = "\n\n".join(
+            f"CODE: {h['code']}\n"
+            f"TITLE: {QRH_PROCEDURES[h['code']]['title']}\n"
+            f"SYMPTOMS: {QRH_PROCEDURES[h['code']]['condition']}"
+            for h in retrieved
+        )
+        prompt = f"""AIRCRAFT: {aircraft_model}
+PILOT REPORT: "{pilot_input}"
+
+CANDIDATE VERIFIED EMERGENCIES (NO CHECKLISTS SHOWN):
+{candidates}
+
+Pick the matching CODE ONLY if the pilot's report genuinely describes that exact failure.
+If none of them fit, return "NONE". Output pure JSON only:
+{{
+  "matched_code": "<EXACT_CODE or NONE>",
+  "primary_diagnosis": "One clear sentence explaining what is failing",
+  "voice_announcement": "Short 8-15 word cockpit aural alert"
+}}"""
+        response = self.client.chat.complete(
+            model=model_name,
+            messages=[
+                {"role": "system", "content": "You are an airline safety classifier. Be strict: never force an unrelated emergency code. Output pure JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.0,
+            response_format={"type": "json_object"},
+        )
+        return self._clean_json_response(response.choices[0].message.content)
+
+    def _generate_custom_response(self, pilot_input: str, aircraft_model: str, model_name: str) -> dict:
+        """Step B (out-of-book): Generate conservative guidance with ZERO unrelated QRH pages in the prompt."""
         system_prompt = (
             "You are an expert Airline Senior Flight Instructor and Experimental Test Pilot "
             "acting as an AI Emergency QRH (Quick Reference Handbook) Co-Pilot in a modern jet cockpit.\n"
             "Your highest priority is AVIATION SAFETY: AVITATE, NAVIGATE, COMMUNICATE.\n"
-            "In emergencies, pilots face sensory overload. You must provide immediate, razor-sharp, "
-            "unambiguous directives. Differentiate strictly between:\n"
-            "1. RECALL/MEMORY ITEMS: The immediate actions the pilot must execute immediately without looking at books.\n"
-            "2. REFERENCE ITEMS: Secondary checklists once the aircraft is stabilized.\n"
-            "3. TARGET FLIGHT PHYSICS: Basic Pitch & Power attitudes (Pitch + Power = Performance).\n"
-            "4. HISTORICAL ACCIDENT LESSON: Cite real civil aviation accidents (e.g. Lion Air 610, AF447, Alaska 1282, Helios 522) "
-            "to explain how this checklist prevents catastrophe.\n"
-            "5. ATC MAYDAY/PAN-PAN PHRASEOLOGY: Standard ICAO radiotelephony distress message.\n\n"
+            "This emergency is NOT in the local verified checklist book. Provide conservative, accurate "
+            "guidance specific ONLY to the reported failure — do not borrow steps from unrelated emergencies.\n"
             "YOU MUST ALWAYS OUTPUT PURE JSON ONLY (No markdown formatting around the JSON, no commentary)."
         )
-
         user_content = f"""
 AIRCRAFT CONTEXT: {aircraft_model}
 PILOT IN-FLIGHT EMERGENCY SYMPTOMS REPORTED:
@@ -62,7 +81,7 @@ PILOT IN-FLIGHT EMERGENCY SYMPTOMS REPORTED:
 Analyze these symptoms and output a JSON object with EXACTLY this structure:
 {{
     "emergency_title": "UPPERCASE SHORT EMERGENCY TITLE",
-    "matched_code": "CODE_NAME_OR_CUSTOM",
+    "matched_code": "CUSTOM",
     "severity": "CRITICAL" or "CAUTION",
     "urgency_level": "RED" or "AMBER",
     "primary_diagnosis": "Direct explanation of what is failing in the aircraft",
@@ -75,38 +94,91 @@ Analyze these symptoms and output a JSON object with EXACTLY this structure:
         "Step 2 secondary action..."
     ],
     "target_physics": {{
-        "pitch_target": "Exact degrees nose up/down target",
-        "thrust_target": "N1 percentage or Idle or TOGA",
+        "pitch_target": "Safe attitude target",
+        "thrust_target": "Safe thrust setting",
         "speed_target": "Safe airspeed target in knots or Mach"
     }},
     "historical_accident": {{
-        "flight": "Accident flight name & year",
+        "flight": "Accident flight name & year (or ICAO general lesson)",
         "aircraft": "Aircraft type",
-        "lesson_learned": "How this exact emergency procedure prevents the disaster"
+        "lesson_learned": "How this procedure prevents disaster"
     }},
     "atc_mayday_callout": "MAYDAY MAYDAY MAYDAY or PAN-PAN callout standard ICAO text"
 }}
 """
+        response = self.client.chat.complete(
+            model=model_name,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            temperature=0.1,
+            response_format={"type": "json_object"},
+        )
+        return self._clean_json_response(response.choices[0].message.content)
+
+    def diagnose_emergency(self, pilot_input: str, aircraft_model: str = "Commercial Jet") -> dict:
+        """
+        Two-step RAG pipeline:
+        1. Retrieve top 2 candidate QRH procedures (symptom-focused search).
+        2. Classify STRICTLY from titles + symptoms (no checklist text shown, zero leakage).
+        3. Fetch exact official checklist from Python for verified matches, or generate
+           clean CUSTOM guidance with zero unrelated pages in the prompt.
+        """
+        # Fast keyword match kept only for offline fallback
+        direct_match = self._check_local_qrh(pilot_input)
+
+        # RAG Step 1 (Retrieve): ask the Librarian for the top 2 candidate pages
+        retrieved = []
+        if self.client:
+            try:
+                retrieved = self.retriever.search(pilot_input, top_k=2)
+            except Exception as e:
+                print(f"[RAG Retriever] Search failed: {e}")
+
+        rag_matches = [
+            {"code": h["code"], "title": h["title"], "score": h["score"]}
+            for h in retrieved
+        ]
 
         # Call Mistral AI if available
         if self.client:
             models_to_try = [Config.MISTRAL_MODEL, Config.FALLBACK_MODEL]
             for model_name in models_to_try:
                 try:
-                    response = self.client.chat.complete(
-                        model=model_name,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_content}
-                        ],
-                        temperature=0.1,  # Low temperature for deterministic safety instructions
-                        response_format={"type": "json_object"}
-                    )
-                    content = response.choices[0].message.content
-                    parsed_json = self._clean_json_response(content)
-                    parsed_json["ai_generated"] = True
-                    parsed_json["model_used"] = model_name
-                    return parsed_json
+                    # Step A: Classify without showing any checklist steps
+                    classification = {}
+                    if retrieved:
+                        classification = self._classify_emergency(
+                            pilot_input, aircraft_model, retrieved, model_name
+                        )
+                    matched_code = str(classification.get("matched_code", "NONE")).upper().strip()
+
+                    # Step B1: Verified in-book match -> pull exact checklist from Python (0% drift)
+                    verified_proc = QRH_PROCEDURES.get(matched_code)
+                    if verified_proc:
+                        result = self._format_local_qrh_as_response(
+                            verified_proc, "Verified QRH Match (Two-Step RAG)"
+                        )
+                        result["matched_code"] = matched_code
+                        if classification.get("primary_diagnosis"):
+                            result["primary_diagnosis"] = classification["primary_diagnosis"]
+                        if classification.get("voice_announcement"):
+                            result["voice_announcement"] = classification["voice_announcement"]
+                        result["checklist_verified"] = True
+                        result["ai_generated"] = True
+                        result["model_used"] = model_name
+                        result["rag_matches"] = rag_matches
+                        return result
+
+                    # Step B2: Out-of-book -> generate CUSTOM advice with NO unrelated pages
+                    custom = self._generate_custom_response(pilot_input, aircraft_model, model_name)
+                    custom["matched_code"] = "CUSTOM"
+                    custom["checklist_verified"] = False
+                    custom["ai_generated"] = True
+                    custom["model_used"] = model_name
+                    custom["rag_matches"] = rag_matches
+                    return custom
                 except Exception as e:
                     print(f"[Mistral Engine] Model {model_name} failed: {e}")
                     continue
